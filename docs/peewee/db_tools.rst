@@ -19,8 +19,7 @@ Database URLs
 .. module:: playhouse.db_url
 
 The ``playhouse.db_url`` module lets you configure Peewee from a connection
-string, which is common in twelve-factor applications where database
-credentials live in environment variables.
+string.
 
 .. code-block:: python
 
@@ -33,7 +32,7 @@ Pass additional keyword arguments in the query string:
 
 .. code-block:: python
 
-   db = connect('postgres://user:pass@host/db?max_connections=20')
+   db = connect('postgres+pool://user:pass@host/db?max_connections=20')
 
 URL format: ``scheme://user:password@host:port/dbname?option=value``
 
@@ -120,8 +119,8 @@ Alternate drivers:
    :param bool unquote_user: unquote special characters in the user.
 
    Parse a URL and return a dictionary with ``database``, ``host``,
-   ``port``, ``user``, and ``password`` keys plus any extra connect
-   parameters from the query string.
+   ``port``, ``user``, and ``password`` (``passwd`` for ``mysql``) keys plus
+   any extra connect parameters from the query string.
 
    Useful if you need to construct a database class manually:
 
@@ -160,8 +159,7 @@ In multi-threaded or web applications, each thread gets its own connection. The
 pool maintains up to ``max_connections`` open connections at any time. The
 application only needs to ensure that connections are *closed* when work is
 done (typically at the end of an HTTP request), so the connection can be
-returned to the pool. Closing a pooled connection returns it to the pool rather
-than actually disconnecting.
+returned to the pool.
 
 .. code-block:: python
 
@@ -172,10 +170,6 @@ than actually disconnecting.
        user='postgres',
        max_connections=32,
        stale_timeout=300)
-
-.. tip::
-   Pooled database implementations may be safely used as drop-in replacements
-   for their non-pooled counterparts.
 
 .. include:: pool-snippet.rst
 
@@ -191,14 +185,15 @@ than actually disconnecting.
    :param str database: The name of the database or database file.
    :param int max_connections: Maximum number of concurrent connections.
        Pass ``None`` for no limit.
-   :param int stale_timeout: Seconds after which an idle connection is
-       considered stale and will be discarded next time it would be reused.
+   :param int stale_timeout: Age in seconds, counted from when it was
+       opened, after which a connection is considered stale and will be
+       closed when it is next returned to or taken from the pool.
    :param int timeout: Seconds to block when all connections are in use.
        ``0`` blocks indefinitely, ``None`` (default) raises immediately.
 
    Connections will not be closed exactly when they exceed their
-   ``stale_timeout``. Instead, stale connections are only closed when a new
-   connection is requested.
+   ``stale_timeout``. Instead, stale connections are only closed when they
+   are returned to the pool or when a new connection is requested.
 
    If the pool is exhausted and no ``timeout`` is configured, a
    ``MaxConnectionsExceeded`` is raised.
@@ -242,15 +237,6 @@ than actually disconnecting.
 
    Pool implementation for MySQL / MariaDB databases. Extends :class:`MySQLDatabase`.
 
-Additional implementations exist for:
-
-* :class:`~playhouse.postgres_ext.PooledPostgresqlExtDatabase`
-* :class:`~playhouse.postgres_ext.PooledPsycopg3Database`
-* :class:`~playhouse.mysql_ext.PooledMySQLConnectorDatabase`
-* :class:`~playhouse.mysql_ext.PooledMariaDBConnectorDatabase`
-* :class:`~playhouse.cysqlite_ext.PooledCySqliteDatabase`
-* :class:`~playhouse.cockroachdb.PooledCockroachDatabase`
-
 
 .. _migrate:
 
@@ -262,11 +248,9 @@ Schema Migrations
 The ``playhouse.migrate`` module provides a lightweight API for making
 incremental schema changes to an existing database without writing raw SQL.
 
-The peewee migration philosophy is that tools relying on database
-introspection, versioning, and auto-detection are often brittle and
-complex. Migrations can be written as simple python scripts and executed from
-the command-line. The :ref:`runner <migration-runner>` below adds bookkeeping
-and can be used for migration generation and execution.
+Migrations can be written as simple python scripts and executed from the
+command-line. The :ref:`runner <migration-runner>` below adds bookkeeping and
+can be used for migration generation and execution.
 
 Supported schema-altering operations:
 
@@ -301,7 +285,8 @@ Supported schema-altering operations:
 Operations
 ^^^^^^^^^^
 
-**Add columns:**
+Add columns
+~~~~~~~~~~~
 
 .. code-block:: python
 
@@ -311,8 +296,11 @@ Operations
        migrator.add_column('comment', 'body', TextField(default='')),
    )
 
-**Add a foreign key** (the column name must include the ``_id`` suffix that
-Peewee appends by default):
+Add a foreign key
+~~~~~~~~~~~~~~~~~
+
+The column name must include the ``_id`` suffix that Peewee appends by
+default:
 
 .. code-block:: python
 
@@ -321,7 +309,8 @@ Peewee appends by default):
        migrator.add_column('tweet', 'user_id', user_fk),
    )
 
-**Rename a column:**
+Rename a column
+~~~~~~~~~~~~~~~
 
 .. code-block:: python
 
@@ -330,13 +319,15 @@ Peewee appends by default):
        migrator.rename_column('story', 'mod_date', 'modified_date'),
    )
 
-**Drop a column:**
+Drop a column
+~~~~~~~~~~~~~
 
 .. code-block:: python
 
    migrate(migrator.drop_column('story', 'old_field'))
 
-**Nullable / not nullable:**
+Nullable / not nullable
+~~~~~~~~~~~~~~~~~~~~~~~
 
 .. code-block:: python
 
@@ -345,26 +336,30 @@ Peewee appends by default):
        migrator.add_not_null('story', 'modified_date'),  # Disallow NULLs.
    )
 
-**Change type:**
+Change type
+~~~~~~~~~~~
 
 .. code-block:: python
 
    # Change a VARCHAR(...) to a TEXT field.
    migrate(migrator.alter_column_type('person', 'email', TextField()))
 
-**Rename table:**
+Rename table
+~~~~~~~~~~~~
 
 .. code-block:: python
 
    migrate(migrator.rename_table('story', 'stories'))
 
-**Drop table:**
+Drop table
+~~~~~~~~~~
 
 .. code-block:: python
 
    migrate(migrator.drop_table('story', safe=True))
 
-**Add / drop indexes:**
+Add / drop indexes
+~~~~~~~~~~~~~~~~~~
 
 .. code-block:: python
 
@@ -389,7 +384,8 @@ Peewee appends by default):
    migrate(migrator.add_index('story', ('external_id',), True,
                               nulls_distinct=False))
 
-**Add / drop constraints:**
+Add / drop constraints
+~~~~~~~~~~~~~~~~~~~~~~
 
 .. code-block:: python
 
@@ -407,7 +403,8 @@ Peewee appends by default):
    # Add a UNIQUE constraint on the first and last names.
    migrate(migrator.add_unique('person', 'first_name', 'last_name'))
 
-**Column defaults:**
+Column defaults
+~~~~~~~~~~~~~~~
 
 .. code-block:: python
 
@@ -426,7 +423,8 @@ Peewee appends by default):
    # Remove a default:
    migrate(migrator.drop_column_default('entry', 'status'))
 
-**Raw SQL:**
+Raw SQL
+~~~~~~~
 
 .. code-block:: python
 
@@ -454,7 +452,7 @@ driver's own: ``%s`` for postgres and mysql, ``?`` for sqlite.
 Migration API
 ^^^^^^^^^^^^^
 
-.. function:: migrate(*operations)
+.. function:: migrate(*operations, **kwargs)
 
    Execute one or more schema-altering operations.
 
@@ -671,22 +669,6 @@ The ``playhouse.migrations`` module is a migration runner built using the
 applied and runs pending migrations in order. The CLI is installed as
 ``pwmigrate`` (or use ``python -m playhouse.migrations``).
 
-The following commands are available:
-
-* ``initial``: create an initial migration containing a snapshot of the
-  application models.
-* ``create``: create a bare skeleton migration file.
-* ``generate``: generate a migration based on changes detected between the
-  database schema and model definitions.
-* ``diff``: display differences between the database schema and model
-  definitions.
-* ``up``: apply any pending migrations.
-* ``down``: roll back one or more applied migrations.
-* ``fake``: record pending migrations as applied without running them.
-* ``status``: show which migrations have been applied and which are pending.
-
-The following sections show basic usage for common scenarios.
-
 New application
 ^^^^^^^^^^^^^^^
 
@@ -815,16 +797,11 @@ migration:
 1. ``diff`` shows any changes that were identified.
 2. ``generate`` writes the new migration.
 
-Both commands read the database and models module from the ``.pwmigrate``
-file set up earlier (see :ref:`pwmigrate-config-file`).
-
 .. code-block:: console
 
-   # Prints a list of differences between code and database schema.
    $ pwmigrate diff
    add column user.karma
 
-   # Generates a migration.
    $ pwmigrate generate add_karma
    migrations/0002_add_karma.py
 
@@ -1124,7 +1101,7 @@ Generate a migration from a diff:
 
    :param str schema: schema containing the tables to be migrated, passed to
        the :class:`~playhouse.migrate.SchemaMigrator`. The history table
-       lives in the same schema, so each schema tracks its own applied set
+       is in the same schema, so each schema tracks its own applied set
        and one set of migration files can be run against any number of
        schemas (``pwmigrate up -s tenant_a``, ``pwmigrate up -s tenant_b``).
 
@@ -1132,7 +1109,7 @@ Generate a migration from a diff:
        the runner will find no history there and consider every migration
        pending. Backfill with ``fake`` first.
 
-   .. method:: up(target=None)
+   .. method:: up(target=None, fake=False)
 
       Apply all pending migrations in order, stopping after ``target`` if
       given. Returns the applied names.
@@ -1155,7 +1132,7 @@ Generate a migration from a diff:
       Record pending migrations as applied without running them, stopping
       after ``target`` if given. Returns the recorded names.
 
-   .. method:: create(name, body=None)
+   .. method:: create(name='', body=None)
 
       Write a numbered migration file (a skeleton, unless ``body`` is
       given) and return its path.
@@ -1352,8 +1329,7 @@ pwiz - Model Generator
 .. module:: pwiz
 
 ``pwiz`` is a command-line tool that introspects a database and prints
-ready-to-use Peewee model code. If you have an existing database, running
-``pwiz`` saves significant time generating the initial model definitions.
+ready-to-use Peewee model code.
 
 .. code-block:: shell
 
@@ -1406,7 +1382,7 @@ Valid ``-e`` values: ``sqlite``, ``mysql``, ``postgresql``, ``cockroachdb``.
    If a password is required to access your database, you will be prompted to
    enter it using a secure prompt.
 
-   **The password will be included in the output**. Specifically, at the top
+   The password will be included in the output. Specifically, at the top
    of the file a :class:`Database` will be defined along with any required
    parameters - including the password.
 

@@ -9,6 +9,8 @@ from peewee import Node
 from peewee import NodeList
 from peewee import Psycopg2Adapter
 from peewee import Psycopg3Adapter
+from peewee import SelectBase
+from peewee import ValueLiterals
 from peewee import __exception_wrapper__
 from playhouse.pool import _PooledPostgresqlDatabase
 
@@ -249,9 +251,11 @@ class HStoreField(IndexedFieldMixin, Field):
 
 
 def _path_array(parts):
-    # Build a Postgres `text[]` literal from a sequence of path components.
+    # Inline a Postgres `text[]` literal from a sequence of path components.
     # Used by the jsonb_set/jsonb_insert wrappers on JSON lookups and fields.
-    return Cast(AsIs([str(p) for p in parts], False), 'text[]')
+    parts = ['"%s"' % str(p).replace('\\', '\\\\').replace('"', '\\"')
+             for p in parts]
+    return SQL("'{%s}'::text[]" % ','.join(parts).replace("'", "''"))
 
 
 class _JsonLookupBase(_LookupNode):
@@ -355,8 +359,7 @@ class _JsonLookupBase(_LookupNode):
 
     def append(self, value):
         # Append to the array at this path. '-1' is the index of the last
-        # element; with insert_after=true, jsonb_insert places `value` after
-        # it.
+        # element, and insert_after=true places `value` after it.
         field, parts = self._resolve_root()
         path = _path_array(list(parts) + ['-1'])
         return fn.jsonb_insert(field, path, field._wrap_value(value), True)
@@ -370,7 +373,7 @@ class _JsonLookupBase(_LookupNode):
         return fn.jsonb_set(field, _path_array(parts), merged, True)
 
     # SQL/JSON path expression operators applied to the value at this lookup.
-    # These produce jsonb-typed expressions; usable on lookups off jsonb
+    # These produce jsonb-typed expressions, usable on lookups off jsonb
     # columns. Requires PostgreSQL 12+.
 
     def path_exists(self, expr):
@@ -394,18 +397,24 @@ class _JsonLookupBase(_LookupNode):
                                          _jsonpath(expr))
 
 
+def _key_literal(part):
+    return part if isinstance(part, Node) else ValueLiterals(part)
+
+
 class JsonLookup(_JsonLookupBase):
     def __getitem__(self, value):
         return JsonLookup(self.node, self.parts + [value], self._as_json)
 
     def __sql__(self, ctx):
+        # Keys are inlined: psycopg3 binds each occurrence of a key as a
+        # distinct parameter, which breaks GROUP BY on a lookup.
         ctx.sql(self.node)
         for part in self.parts[:-1]:
-            ctx.literal('->').sql(part)
+            ctx.literal('->').sql(_key_literal(part))
         if self.parts:
             (ctx
              .literal('->' if self._as_json else '->>')
-             .sql(self.parts[-1]))
+             .sql(_key_literal(self.parts[-1])))
 
         return ctx
 
@@ -415,7 +424,7 @@ class JsonPath(_JsonLookupBase):
         return (ctx
                 .sql(self.node)
                 .literal('#>' if self._as_json else '#>>')
-                .sql(Value('{%s}' % ','.join(map(str, self.parts)))))
+                .sql(ValueLiterals('{%s}' % ','.join(map(str, self.parts)))))
 
 
 class JSONField(FieldDatabaseHook, Field):
@@ -428,7 +437,7 @@ class JSONField(FieldDatabaseHook, Field):
         super(JSONField, self).__init__(**kwargs)
 
     def ddl_datatype(self, ctx):
-        # The core postgres backend maps the JSON field-type to JSONB; these
+        # The core postgres backend maps the JSON field-type to JSONB. These
         # fields declare their column type explicitly.
         return SQL(self.field_type)
 
@@ -716,8 +725,8 @@ class PostgresqlExtDatabase(PostgresqlDatabase):
                 **context_options):
         ctx = self.get_sql_context(**context_options)
         sql, params = ctx.sql(query).query()
-        named_cursor = named_cursor or (self._server_side_cursors and
-                                        sql[:6].lower() == 'select')
+        named_cursor = named_cursor or (self._server_side_cursors and (
+            isinstance(query, SelectBase) or sql[:6].lower() == 'select'))
         cursor = self.execute_sql(sql, params, named_cursor=named_cursor)
         if named_cursor:
             cursor = FetchManyCursor(cursor, array_size)

@@ -99,7 +99,7 @@ Usage:
 
    >>> u = UserProfile(username='charlie')
    >>> u.save_optimistic()
-   True
+   1
 
    >>> u.bio = 'Python developer'
    >>> u.save_optimistic()
@@ -127,7 +127,8 @@ Get-or-Create Safely
 :meth:`~Model.get_or_create` is convenient but has a small race window
 between the SELECT and the INSERT when the row does not yet exist. Two
 concurrent processes can both fail the SELECT and both attempt the INSERT,
-causing one to fail with an ``IntegrityError``.
+causing one to hit an ``IntegrityError``, which it catches before re-running
+the SELECT.
 
 The safe pattern attempts the INSERT first and falls back to a GET on
 ``IntegrityError``:
@@ -143,7 +144,7 @@ The safe pattern attempts the INSERT first and falls back to a GET on
 
    user, created = get_or_create_user('charlie')
 
-The ``db.atomic()`` wrapper is important: it ensures that the rollback on
+The ``db.atomic()`` wrapper is important. It ensures that the rollback on
 ``IntegrityError`` affects only this operation, not any surrounding transaction.
 
 
@@ -152,13 +153,13 @@ The ``db.atomic()`` wrapper is important: it ensures that the rollback on
 Eager-loading for a list view
 -----------------------------
 
-List views - a page of rows, each shown with related data - are where the N+1
+List views, a page of rows each shown with related data, are where the N+1
 problem creeps in. :meth:`~ModelSelect.with_related` loads the page and its
 related rows in a fixed number of queries, no matter how many rows are shown.
 
 This fetches a page of users, each with their two most-recent tweets, and for
-each tweet the favorites with the favoriting user - three queries for the whole
-page, whatever the page size:
+each tweet the favorites with the favoriting user. That is three queries for
+the whole page:
 
 .. code-block:: python
 
@@ -229,8 +230,7 @@ subquery, then joins back to the tweet table on both user and timestamp:
                 (Tweet.created_date == subquery.c.max_ts) &
                 (Tweet.user == subquery.c.user_id))))
 
-SQLite and MariaDB permit a shorter form that groups by a subset of selected
-columns:
+SQLite permits a shorter form that groups by a subset of selected columns:
 
 .. code-block:: python
 
@@ -240,7 +240,7 @@ columns:
             .group_by(Tweet.user)
             .having(Tweet.created_date == fn.MAX(Tweet.created_date)))
 
-Postgresql and MySQL require the standard subquery form above.
+Postgresql, MySQL and MariaDB require the standard subquery form above.
 
 .. _top-n-per-group:
 
@@ -359,7 +359,7 @@ can instead write:
         print(tweet.username, tweet.content, tweet.created_date)
 
 The examples above populate the subquery's columns directly onto the outer
-instance. Peewee has a second lateral form: mark the subquery itself with
+instance. Peewee has a second lateral form. Mark the subquery itself with
 ``lateral()`` and join it using an ordinary join-type. This form goes through
 the regular model-graph join machinery, so the subquery is populated as a
 related instance:
@@ -432,7 +432,7 @@ used. Rows where fewer than N newer tweets exist are in the top N:
 SQLite and MySQL - self-join
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-An alternative: self-join and count newer tweets in the HAVING clause:
+An alternative is to self-join and count newer tweets in the HAVING clause:
 
 .. code-block:: python
 
@@ -448,7 +448,7 @@ An alternative: self-join and count newer tweets in the HAVING clause:
             .having(fn.COUNT(Tweet.id) <= 3))
 
 The last example uses a ``LIMIT`` clause in a correlated subquery, which is
-accepted by SQLite and MariaDB:
+accepted by SQLite and Postgresql:
 
 .. code-block:: python
 
@@ -474,8 +474,7 @@ Bulk-Loading with Explicit Primary Keys
 
 When loading relational data from an external source where primary keys are
 already assigned, use :meth:`~Model.insert_many` with the ``id`` field
-included. This avoids the ``auto_increment`` workaround that was common in
-older Peewee versions:
+included:
 
 .. code-block:: python
 
@@ -492,8 +491,7 @@ INSERT and UPDATE paths.
 Custom SQLite Functions
 -----------------------
 
-SQLite can be extended with Python functions that are callable from SQL. This
-is useful for operations SQLite does not natively support.
+SQLite can be extended with Python functions that are callable from SQL.
 
 Registering a function with the ``@db.func()`` decorator makes it available
 immediately after the connection is opened:
@@ -565,7 +563,7 @@ The schema:
        command  = TextField()
        last_run = DateTimeField()
 
-We want: tasks where ``now >= last_run + interval``.
+We want tasks where ``now >= last_run + interval``.
 
 Here is the basic form of the query:
 
@@ -577,14 +575,14 @@ Here is the basic form of the query:
                 .join(Schedule)
                 .where(next_run <= now))
 
-**Postgresql** - multiply a typed interval:
+On Postgresql, multiply a typed interval:
 
 .. code-block:: python
 
    one_second = SQL("INTERVAL '1 second'")
    next_run = Task.last_run + (Schedule.interval * one_second)
 
-**MySQL** - use ``DATE_ADD`` with a dynamic INTERVAL expression:
+On MySQL, use ``DATE_ADD`` with a dynamic INTERVAL expression:
 
 .. code-block:: python
 
@@ -593,7 +591,7 @@ Here is the basic form of the query:
    interval = NodeList((SQL('INTERVAL'), Schedule.interval, SQL('SECOND')))
    next_run = fn.DATE_ADD(Task.last_run, interval)
 
-**SQLite** - convert to Unix timestamp, add seconds, convert back:
+On SQLite, convert to Unix timestamp, add seconds, convert back:
 
 .. code-block:: python
 

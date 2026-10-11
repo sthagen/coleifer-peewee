@@ -124,9 +124,9 @@ db = new_connection()
 
 
 # Database-specific feature flags.
-IS_SQLITE_30 = IS_SQLITE and sqlite3.sqlite_version_info >= (3, 30)
-IS_SQLITE_35 = IS_SQLITE and sqlite3.sqlite_version_info >= (3, 35)
-IS_SQLITE_53 = IS_SQLITE and sqlite3.sqlite_version_info >= (3, 53)
+IS_SQLITE_30 = IS_SQLITE and db.server_version >= (3, 30)
+IS_SQLITE_35 = IS_SQLITE and db.server_version >= (3, 35)
+IS_SQLITE_53 = IS_SQLITE and db.server_version >= (3, 53)
 # The stdlib driver grew create_window_function in python 3.11. This applies
 # to the in-memory sqlite databases the tests build on every backend.
 HAS_WINDOW_FUNCTION = IS_CYSQLITE or sys.version_info >= (3, 11)
@@ -151,9 +151,9 @@ if IS_MYSQL:
         # Needs actual MySQL - not MariaDB.
         IS_MYSQL_JSON = True
     IS_ORACLE_MYSQL = server_info[0] < 10  # MariaDB reports >= 10.
-    # The JSON value-marking flavor is now a static property of the database
-    # rather than probed from the connection, so the plain MySQLDatabase used
-    # for both servers must be told which it is talking to.
+    # The JSON flavor is a static property of the database, not probed from
+    # the connection, so the plain MySQLDatabase used for both servers must be
+    # told which it is talking to.
     IS_MARIADB = server_info[0] >= 10
     db.mariadb = IS_MARIADB
     IS_MYSQL_JSON_OVERLAPS = (server_info >= (10, 9) if IS_MARIADB

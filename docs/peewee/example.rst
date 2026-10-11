@@ -24,8 +24,8 @@ Running the Example
 
 .. image:: tweepee.png
 
-After ensuring that flask is installed, ``cd`` into the twitter example
-directory and execute the ``run_example.py`` script:
+``cd`` into the twitter example directory and execute the ``run_example.py``
+script:
 
 .. code-block:: shell
 
@@ -141,11 +141,6 @@ following:
     >>> from app import *
     >>> create_tables()
 
-.. attention::
-   If you encounter an **ImportError** it means that either *flask* or *peewee*
-   was not found and may not be installed correctly. Check the :ref:`installation`
-   document for instructions on installing peewee.
-
 Every model has a :meth:`~Model.create_table` classmethod which runs a SQL
 *CREATE TABLE* statement in the database. This method will create the table,
 including:
@@ -155,8 +150,6 @@ including:
 * indexes
 * sequences
 * check constraints
-
-Usually this is something you'll only do once, when a new model is added.
 
 Peewee provides a helper method :meth:`Database.create_tables` which will
 resolve inter-model dependencies and call :meth:`~Model.create_table` on
@@ -212,7 +205,7 @@ When developing a web application, it's common to:
 2. Run your request-handler.
 3. Close the connection before returning the response.
 
-**You should always manage your connections explicitly**. For instance, if you
+You should always manage your connections explicitly. For instance, if you
 are using a :ref:`connection pool <pool>`, connections will only be recycled
 correctly if you call :meth:`~Database.connect` and :meth:`~Database.close`.
 
@@ -344,7 +337,9 @@ This code corresponds to the following SQL query:
        INNER JOIN "relationship" AS t3
            ON t2."id" = t3."to_user_id"
        WHERE t3."from_user_id" = ?
+       ORDER BY t2."username"
    )
+   ORDER BY t1."pub_date" DESC
 
 Other Topics
 ------------

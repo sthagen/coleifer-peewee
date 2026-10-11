@@ -1047,9 +1047,7 @@ class TestModelAPIs(ModelTestCase):
         Relationship.create(from_person=huey, to_person=zaizee)
 
         # With two foreign keys to Person the join resolves to the key named
-        # in the predicate regardless of which side it is on. The joined row
-        # used to land on a phantom attribute when the key was on the right,
-        # which forced an N+1 reload.
+        # in the predicate regardless of which side it is on.
         for on in ((Relationship.to_person == Person.id),
                    (Person.id == Relationship.to_person)):
             with self.assertQueryCount(1):
@@ -1485,8 +1483,7 @@ class TestModelAPIs(ModelTestCase):
     @requires_models(User, Tweet, Favorite)
     def test_correlated_compound_subquery(self):
         # A compound (UNION) used as a correlated subquery must resolve the
-        # outer model's alias in every branch. Before the fix the right-hand
-        # branch emitted a phantom alias and the query failed at execution.
+        # outer model's alias in every branch.
         users = {n: User.create(username=n) for n in ('u1', 'u2', 'u3', 'u4')}
         tweet = Tweet.create(user=users['u1'], content='hello')
         Favorite.create(user=users['u2'], tweet=tweet)
@@ -1512,7 +1509,7 @@ class TestModelAPIs(ModelTestCase):
         # u1 tweeted, u2/u3 favorited, u4 did neither.
         self.assertEqual([u.username for u in query], ['u1', 'u2', 'u3'])
 
-        # A branch that independently re-queries the *outer* model reuses the
+        # A branch that independently re-queries the outer model reuses the
         # outer alias (standard same-table scope shadowing) and still executes.
         others = User.select(User.id).where(User.username == 'u4')
         shadowed = (User
@@ -1688,8 +1685,8 @@ class TestModelAPIs(ModelTestCase):
         top2 = (a | b).order_by(User.username.desc()).limit(2)
         self.assertEqual([u.username for u in (top2 - c)], ['u6'])
 
-        # Regression: a same-op rhs must not expose a different op
-        # through its flattened left spine.
+        # A same-op rhs must not expose a different op through its flattened
+        # left spine.
         query = a + ((b | c) + c)
         expected = sorted(list(A) + list(B | C) + list(C))
         self.assertEqual(sorted(u.username for u in query), expected)
@@ -1716,9 +1713,9 @@ class TestModelAPIs(ModelTestCase):
         top2 = lo.order_by(User.username.desc()).limit(2)
         expected = ['u3', 'u4', 'u5', 'u6', 'u7']
 
-        # A member's ORDER BY / LIMIT stays confined to that member. On
-        # sqlite a flat lhs was a syntax error and a flat rhs LIMIT
-        # silently applied to the whole statement.
+        # A member's ORDER BY / LIMIT stays confined to that member. Written
+        # flat on sqlite, an lhs is a syntax error and an rhs LIMIT applies to
+        # the whole statement.
         self.assertEqual(sorted(u.username for u in (top2 | hi)), expected)
         self.assertEqual(sorted(u.username for u in (hi | top2)), expected)
         self.assertEqual(sorted(u.username for u in (top2 + hi)), expected)
@@ -3828,8 +3825,7 @@ class TestWindowFunctionIntegration(ModelTestCase):
     @skip_if(IS_MYSQL or IS_CRDB or (IS_SQLITE and not IS_SQLITE_30),
              'window frame EXCLUDE')
     def test_frame_exclude_string(self):
-        # A raw string exclude= used to bind as a parameter (EXCLUDE ?), a
-        # syntax error at execution. It must render as literal SQL.
+        # A raw string exclude= renders as literal SQL, not a parameter.
         w = Window(order_by=[Sample.value],
                    start=Window.preceding(),
                    end=Window.following(),
@@ -4268,8 +4264,7 @@ class TestCompoundExistsRegression(ModelTestCase):
         lhs = User.select(User.id).where(User.username == 'u1')
         rhs = UA.select(UA.id).where(UA.username == 'u2')
 
-        # fn.EXISTS() around a compound used to emit EXISTS((...)), a syntax
-        # error. Both arms match, so the compound is non-empty and every row
+        # Both arms match, so the compound is non-empty and every row
         # qualifies. (An empty compound arm under EXISTS trips a SQLite 3.51.x
         # optimizer bug, so keep both arms non-empty.)
         query = (User
@@ -4277,6 +4272,23 @@ class TestCompoundExistsRegression(ModelTestCase):
                  .where(fn.EXISTS(lhs | rhs))
                  .order_by(User.username))
         self.assertEqual([u.username for u in query], ['u1', 'u2'])
+
+
+class TestSubqueryInFunction(ModelTestCase):
+    requires = [Sample, SampleMeta]
+
+    def test_subquery_in_single_arg_function(self):
+        s1 = Sample.create(counter=3)
+        Sample.create(counter=-5)
+        lowest = Sample.select(fn.MIN(Sample.counter))
+
+        self.assertEqual(Sample.select(fn.ABS(lowest)).scalar(), 5)
+        self.assertEqual(
+            Sample.select(fn.SUM(Sample.counter - lowest)).scalar(), 8)
+
+        SampleMeta.create(sample=s1)
+        SampleMeta.update(value=fn.ABS(lowest)).execute()
+        self.assertEqual(SampleMeta.get().value, 5)
 
 
 class TestUnionParenthesesRegression(ModelTestCase):
@@ -4656,6 +4668,41 @@ class TestExistsIntegration(ModelTestCase):
         self.assertFalse(query.exists(alt_db))
         alt_db.close()
 
+    @requires_models(User, Tweet)
+    def test_exists_order_by_alias(self):
+        Tweet.create(user=User.create(username='huey'), content='meow')
+        query = (User
+                 .select(User, fn.COUNT(Tweet.id).alias('ct'))
+                 .join(Tweet)
+                 .group_by(User)
+                 .order_by(SQL('ct').desc()))
+        self.assertTrue(query.exists())
+        self.assertFalse(query.where(User.username == 'nobody').exists())
+
+    @requires_models(User, Tweet)
+    def test_exists_compound_duplicate_columns(self):
+        huey = User.create(username='huey')
+        Tweet.create(user=huey, content='meow')
+        Tweet.create(user=huey, content='purr')
+        lhs = (Tweet.select(Tweet, User).join(User)
+               .where(Tweet.content == 'meow'))
+        rhs = (Tweet.select(Tweet, User).join(User)
+               .where(Tweet.content == 'purr'))
+        self.assertTrue((lhs | rhs).exists())
+
+    @requires_models(Point)
+    def test_exists_implicit_pk_not_in_table(self):
+        class PointId(TestModel):
+            x = IntegerField()
+            y = IntegerField()
+            class Meta:
+                table_name = 'point'
+
+        Point.create(x=1, y=2)
+        self.assertTrue(PointId.select().exists())
+        self.assertTrue(PointId.select().where(PointId.x == 1).exists())
+        self.assertFalse(PointId.select().where(PointId.x == 0).exists())
+
 
 class VL(TestModel):
     n = IntegerField()
@@ -4705,12 +4752,22 @@ class TestValuesListIntegration(ModelTestCase):
     def test_values_list_in_expression(self):
         VL.insert_many(self._data).execute()
 
-        # col.in_(ValuesList(...)) used to emit "IN VALUES (...)" and raise a
-        # syntax error. It now wraps the VALUES clause in its own parens.
+        # col.in_(ValuesList(...)) wraps the VALUES clause in its own parens.
         vl = ValuesList([(1,), (3,)])
         query = VL.select().where(VL.n.in_(vl)).order_by(VL.n)
         self.assertEqual([(v.n, v.s) for v in query],
                          [(1, 'one'), (3, 'three')])
+
+        query = VL.select(VL.n, VL.n.in_(vl).alias('hit')).order_by(VL.n)
+        self.assertEqual([(v.n, bool(v.hit)) for v in query],
+                         [(1, True), (2, False), (3, True)])
+
+        VA = VL.alias()
+        query = (VL
+                 .select(VL.n)
+                 .join(VA, on=((VA.n == VL.n) & VA.n.in_(vl)))
+                 .order_by(VL.n))
+        self.assertEqual([v.n for v in query], [1, 3])
 
     def test_values_list(self):
         vl = ValuesList(self._data)
@@ -5417,10 +5474,9 @@ class PGOnConflictTests(OnConflictTests):
     @requires_postgresql
     @requires_models(UKVP)
     def test_ignore_conflict_where(self):
-        # Postgres only. Dropping the predicate leaves ON CONFLICT ("key",
-        # "value"), which does not match the partial index, so Postgres rejects
-        # it. On SQLite the row is ignored either way, so this would not flag
-        # the regression.
+        # Postgres only. Without the predicate, ON CONFLICT ("key", "value")
+        # does not match the partial index and Postgres rejects it. SQLite
+        # ignores the row either way.
         UKVP.create(key='k1', value=1, extra=1)
         UKVP.create(key='k2', value=2, extra=2)
 
@@ -5442,8 +5498,7 @@ class PGOnConflictTests(OnConflictTests):
         KVCon.create(key='k1', value=1)
 
         # ON CONFLICT ON CONSTRAINT names one constraint, so a conflict on a
-        # different constraint still raises. Without the fix the name was
-        # dropped to a bare ON CONFLICT DO NOTHING that swallows any conflict.
+        # different constraint still raises.
         with self.assertRaises(IntegrityError):
             with self.database.atomic():
                 (KVCon.insert(key='k2', value=1)
@@ -5466,8 +5521,7 @@ class PGOnConflictTests(OnConflictTests):
         KVCon.create(key='k1', value=1)
 
         # DO NOTHING with a conflict target only suppresses conflicts on that
-        # target. A conflict on the value column still raises. SQLite used to
-        # drop the target to a bare DO NOTHING that swallows any conflict.
+        # target. A conflict on the value column still raises.
         with self.assertRaises(IntegrityError):
             with self.database.atomic():
                 (KVCon.insert(key='k2', value=1)
@@ -6564,30 +6618,28 @@ class TestSqliteReturningConfig(ModelTestCase):
         uq = (User.update(username='c2')
               .where(User.username == 'c')
               .returning(User.id, User.username))
-        for _ in range(2):
-            self.assertEqual([u.username for u in uq.execute()], ['c2'])
-        self.assertEqual(list(uq.clone().execute()), [])
+        self.assertEqual([u.username for u in uq.execute()], ['c2'])
+        # Iterating reads the cached result, execute() runs the query again.
+        self.assertEqual([u.username for u in uq], ['c2'])
+        self.assertEqual(list(uq.execute()), [])
 
         uq = (User.update(username=User.username.concat('x'))
-              .where(~User.username.endswith('x'))  # For idempotency.
+              .where(~User.username.endswith('x'))
               .returning(User.id, User.username)
               .tuples())
-        for _ in range(2):
-            self.assertEqual(sorted(uq.execute()),
-                             [(1, 'ax'), (2, 'bx'), (3, 'c2x')])
-        self.assertEqual(list(uq.clone().execute()), [])
+        self.assertEqual(sorted(uq.execute()), [(1, 'ax'), (2, 'bx'), (3, 'c2x')])
+        self.assertEqual(sorted(uq), [(1, 'ax'), (2, 'bx'), (3, 'c2x')])
+        self.assertEqual(list(uq.execute()), [])
 
         dq = User.delete().where(User.username == 'c2x').returning(User)
-        for _ in range(2):
-            # The result is cached to support multiple iterations.
-            self.assertEqual([u.username for u in dq.execute()], ['c2x'])
-        self.assertEqual(list(dq.clone().execute()), [])
+        self.assertEqual([u.username for u in dq.execute()], ['c2x'])
+        self.assertEqual([u.username for u in dq], ['c2x'])
+        self.assertEqual(list(dq.execute()), [])
 
         dq = User.delete().returning(User).tuples()
-        for _ in range(2):
-            # The result is cached to support multiple iterations.
-            self.assertEqual(sorted(dq.execute()), [(1, 'ax'), (2, 'bx')])
-        self.assertEqual(list(dq.clone().execute()), [])
+        self.assertEqual(sorted(dq.execute()), [(1, 'ax'), (2, 'bx')])
+        self.assertEqual(sorted(dq), [(1, 'ax'), (2, 'bx')])
+        self.assertEqual(list(dq.execute()), [])
 
     def test_bulk_create_update(self):
         users = [User(username='u%s' % i) for i in range(5)]
@@ -6733,9 +6785,8 @@ class TestLateralJoin(ModelTestCase):
                 for j in range(4):
                     Tweet.create(user=u, content='u%s-t%s' % (i, j))
 
-        # JOIN.LATERAL is the inner lateral: JOIN LATERAL (...) ON true. It
-        # used to emit a bare, un-runnable LATERAL (...). Same result as the
-        # LEFT variant above, minus any user with no tweets.
+        # JOIN.LATERAL is the inner lateral: JOIN LATERAL (...) ON true. Same
+        # result as the LEFT variant above, minus any user with no tweets.
         TA = Tweet.alias()
         tweets = (TA
                   .select(TA.content)
@@ -8351,11 +8402,9 @@ class TestDefaultSelectAsSource(ModelTestCase):
         Tweet.create(user=huey, content='meow')
         Tweet.create(user=zaizee, content='hiss')
 
-        # An unnamed User.select() joined as a table used to return only the
-        # primary key, so reading username raised "no such column". Now every
-        # column comes back and the joined row rebuilds onto the foreign key
-        # attribute the same as a plain model join. The query count stays at
-        # one, proving the joined user is populated and not lazy-loaded.
+        # An unnamed User.select() joined as a table returns every column, and
+        # the joined row rebuilds onto the foreign key attribute as with a
+        # plain model join. One query, so the user is not lazy-loaded.
         src = User.select()
         query = (Tweet
                  .select(Tweet.content, src.c.username)
@@ -8376,7 +8425,7 @@ class TestDefaultSelectAsSource(ModelTestCase):
         with self.assertQueryCount(1):
             self.assertEqual([u.username for u in query], ['huey', 'zaizee'])
 
-        # The User.alias().select() form worked before and must still work.
+        # The User.alias().select() form.
         UA = User.alias()
         src = UA.select()
         query = (Tweet
