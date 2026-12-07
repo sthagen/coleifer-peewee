@@ -7,6 +7,17 @@ https://github.com/coleifer/peewee/releases
 
 ## master
 
+* Implementations for [pgvector](https://docs.peewee-orm.com/en/latest/peewee/postgres.html#pgvector)
+  and [sqlite-vec](https://docs.peewee-orm.com/en/latest/peewee/sqlite.html#sqlite-vec)
+  extensions.
+* Clear `after_commit` callbacks registered on a savepoint if that savepoint is
+  then rolled-back.
+* Re-create triggers during sqlite migrator table rebuilds.
+* Booleans inlined into SQL render as `TRUE` / `FALSE` instead of `1` / `0`.
+  Fixes partial indexes on a boolean under psycopg3.
+* `SchemaMigrator.add_column_default()` inlines its value under psycopg3,
+  which cannot bind parameters in DDL.
+
 [View commits](https://github.com/coleifer/peewee/compare/4.5.3...master)
 
 ## 4.5.3

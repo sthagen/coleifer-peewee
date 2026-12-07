@@ -9,12 +9,14 @@ from peewee import NodeList
 
 from .base import BaseTestCase
 from .base import IS_CRDB
+from .base import IS_MYSQL
 from .base import IS_SQLITE
 from .base import ModelDatabaseTestCase
 from .base import ModelTestCase
 from .base import TestModel
 from .base import get_in_memory_db
 from .base import requires_postgresql
+from .base import skip_if
 from .base_models import Category
 from .base_models import Note
 from .base_models import Person
@@ -262,6 +264,29 @@ class TestModelDDL(ModelDatabaseTestCase):
             'USING BRIN ON "event" ("timestamp")'), [],
             index_using_precedes_table=True)
 
+    def test_field_get_index(self):
+        # A field builds the index for index=True or unique=True.
+        class DescField(TextField):
+            def get_index(self):
+                return ModelIndex(self.model, (self.desc(),),
+                                  unique=self.unique,
+                                  options={'fillfactor': 70})
+
+        class Note(TestModel):
+            content = DescField(index=True)
+            key = DescField(unique=True)
+            class Meta:
+                database = self.database
+
+        self.assertIndexes(Note, [
+            ('CREATE INDEX "note_content" ON "note" ("content" DESC) '
+             'WITH (fillfactor=70)', []),
+            ('CREATE UNIQUE INDEX "note_key" ON "note" ("key" DESC) '
+             'WITH (fillfactor=70)', [])])
+
+        self.assertSQL(Note._schema._drop_index(Note.key.get_index(), True),
+                       'DROP INDEX IF EXISTS "note_key"', [])
+
     def test_model_indexes_custom_tablename(self):
         class KV(TestModel):
             key = TextField()
@@ -420,6 +445,14 @@ class TestModelDDL(ModelDatabaseTestCase):
         self.assertSQL(aidx, (
             'CREATE INDEX IF NOT EXISTS "article_name_timestamp" ON "article" '
             '("name", "timestamp") '
+            'WHERE ("status" = ?)'), [1])
+
+        # Storage parameters precede the WHERE clause.
+        aidx = aidx.options({'fillfactor': 70, 'deduplicate_items': 'off'})
+        self.assertSQL(aidx, (
+            'CREATE INDEX IF NOT EXISTS "article_name_timestamp" ON "article" '
+            '("name", "timestamp") '
+            'WITH (deduplicate_items=off, fillfactor=70) '
             'WHERE ("status" = ?)'), [1])
 
         aidx = ModelIndex(Article, (Article.timestamp.desc(),
@@ -1290,6 +1323,26 @@ class TestNamedConstraintsIntegration(ModelTestCase):
                     TMNamedConstraints.create(**f)
 
         self.assertEqual(len(TMNamedConstraints), 1)
+
+
+class TMPartial(TestModel):
+    key = TextField()
+    active = BooleanField()
+
+TMPartial.add_index(TMPartial.index(TMPartial.key, unique=True,
+                                    where=(TMPartial.active == True)))
+
+
+@skip_if(IS_MYSQL, 'requires partial-index support')
+class TestPartialIndexIntegration(ModelTestCase):
+    requires = [TMPartial]
+
+    def test_partial_index_bool(self):
+        TMPartial.create(key='k1', active=False)
+        TMPartial.create(key='k1', active=True)
+        with self.assertRaises(IntegrityError):
+            with self.database.atomic():
+                TMPartial.create(key='k1', active=True)
 
 
 # ===========================================================================

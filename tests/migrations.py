@@ -19,7 +19,6 @@ from .base import DatabaseTestCase
 from .base import IS_CRDB
 from .base import IS_MYSQL
 from .base import IS_POSTGRESQL
-from .base import IS_PSYCOPG3
 from .base import IS_SQLITE
 from .base import IS_SQLITE_35
 from .base import IS_SQLITE_53
@@ -386,7 +385,6 @@ class TestSchemaMigration(ModelTestCase):
     def test_rename_gh380_sqlite_legacy(self):
         self.test_rename_gh380(legacy=True)
 
-    @skip_if(IS_PSYCOPG3, 'Psycopg3 chokes on the default value.')
     @skip_if(IS_MYSQL_CONNECTOR, 'mysql-connector forces strict sql_mode')
     def test_add_default_drop_default(self):
         with self.database.transaction():
@@ -965,6 +963,25 @@ class TestSchemaMigration(ModelTestCase):
             db.execute_sql('DROP TABLE IF EXISTS "uc"')
 
     @requires_sqlite
+    def test_rebuild_preserves_triggers(self):
+        db = self.database
+        db.execute_sql('DROP TABLE IF EXISTS "tg"')
+        db.execute_sql('DROP TABLE IF EXISTS "tg_log"')
+        db.execute_sql('CREATE TABLE "tg" ("id" INTEGER PRIMARY KEY, '
+                       '"a" TEXT)')
+        db.execute_sql('CREATE TABLE "tg_log" ("a" TEXT)')
+        db.execute_sql('CREATE TRIGGER "tg_ai" AFTER INSERT ON "tg" BEGIN '
+                       'INSERT INTO "tg_log" VALUES (NEW."a"); END')
+        try:
+            migrate(self.migrator.add_column_default('tg', 'a', 'x'))
+            db.execute_sql('INSERT INTO "tg" ("id") VALUES (1)')
+            curs = db.execute_sql('SELECT "a" FROM "tg_log"')
+            self.assertEqual(curs.fetchall(), [('x',)])
+        finally:
+            db.execute_sql('DROP TABLE IF EXISTS "tg"')
+            db.execute_sql('DROP TABLE IF EXISTS "tg_log"')
+
+    @requires_sqlite
     def test_rebuild_substring_table_name(self):
         db = self.database
         db.execute_sql('DROP TABLE IF EXISTS "ab"')
@@ -1033,6 +1050,10 @@ class TestSchemaMigration(ModelTestCase):
             ('PRAGMA "main".index_info("index_model_first_name_last_name")',
              None),
 
+            # Get the triggers, which are dropped along with the table.
+            ('select sql from sqlite_master '
+             'where type=? and LOWER(tbl_name)=?', ['trigger', 'index_model']),
+
             # Drop any temporary table, if it exists.
             ('DROP TABLE IF EXISTS "index_model__tmp__"', []),
 
@@ -1088,6 +1109,8 @@ class TestSchemaMigration(ModelTestCase):
             ('PRAGMA "main".index_info("page_name")', None),
             ('PRAGMA "main".index_info("page_user_id")', None),
             #('PRAGMA "main".foreign_key_list("page")', None),
+            ('select sql from sqlite_master '
+             'where type=? and LOWER(tbl_name)=?', ['trigger', 'page']),
 
             # Clear out a temp table and create it w/o the user_id FK.
             ('DROP TABLE IF EXISTS "page__tmp__"', []),

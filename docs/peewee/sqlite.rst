@@ -573,7 +573,7 @@ Usage:
          >>> db.autocommit
          True
 
-   .. method:: backup(destination, pages=None, name=None, progress=None, src_name=None)
+   .. method:: backup(destination, pages=None, name=None, progress=None)
 
       :param CySqliteDatabase destination: Database object to serve as
           destination for the backup.
@@ -584,7 +584,6 @@ Usage:
       :param progress: Progress callback, called with three parameters: the
           number of pages remaining, the total page count, and whether the
           backup is complete.
-      :param str src_name: Deprecated alias for ``name``.
 
       Example:
 
@@ -596,7 +595,7 @@ Usage:
          # Backup the contents of master to replica.
          master.backup(replica)
 
-   .. method:: backup_to_file(filename, pages=None, name=None, progress=None, src_name=None)
+   .. method:: backup_to_file(filename, pages=None, name=None, progress=None)
 
       :param filename: Filename to store the database backup.
       :param int pages: Number of pages per iteration. Default value of -1
@@ -606,7 +605,6 @@ Usage:
       :param progress: Progress callback, called with three parameters: the
           number of pages remaining, the total page count, and whether the
           backup is complete.
-      :param str src_name: Deprecated alias for ``name``.
 
       Backup the current database to a file. The backed-up data is not a
       database dump, but an actual SQLite database file.
@@ -2342,6 +2340,248 @@ ordinary table holding the canonical data. The differences:
    .. classmethod:: integrity_check()
 
       Verify the index, raising ``DatabaseError`` if it is corrupt.
+
+
+.. _sqlite-vec:
+
+Vector search
+-------------
+
+.. module:: playhouse.sqlite_vec
+
+``playhouse.sqlite_vec`` supports the `sqlite-vec <https://github.com/asg017/sqlite-vec>`_
+extension. Vectors are stored in a :class:`VectorField` and searched one of two
+ways:
+
+* :ref:`KNN search <sqlite-vec-knn>` on a ``vec0`` virtual table, declared with
+  :class:`VecModel`.
+* :ref:`Brute-force search <sqlite-vec-brute-force>` on an ordinary table,
+  ordering rows by :meth:`~VectorField.distance`.
+
+The ``vec0`` shared library must be loaded into the database.
+:meth:`SqliteDatabase.load_extension` loads it for every connection:
+
+.. code-block:: python
+
+   db = SqliteDatabase('app.db')
+   db.load_extension('/path/to/vec0')
+
+``pip install sqlite-vec`` is one way to get the library. That package is not
+used by ``playhouse.sqlite_vec``. It bundles a compiled ``vec0`` and reports
+its path:
+
+.. code-block:: python
+
+   import sqlite_vec  # The PyPI package.
+
+   db.load_extension(sqlite_vec.loadable_path())
+
+Vectors
+^^^^^^^
+
+A :class:`VectorField` stores a fixed number of elements of one type:
+
+================  ==============  ======================
+``element_type``  Element         Python value
+================  ==============  ======================
+``'float'``       32-bit float    ``[0.25, -1.5, ...]``
+``'int8'``        8-bit integer   ``[12, -7, ...]``
+``'bit'``         1 bit           ``[1, 0, ...]``
+================  ==============  ======================
+
+Vectors are read back as lists. When writing, a :class:`VectorField` accepts:
+
+* A list, or any other sequence of numbers.
+* A numpy array. Pass the array itself. Its ``tobytes()`` is only valid when
+  the dtype is exactly ``float32``, or ``int8`` for an int8 vector.
+* ``bytes`` already in sqlite-vec's binary format.
+* JSON text, such as ``'[0.25, -1.5]'``, for float and int8 vectors.
+* A SQL expression, such as ``fn.vec_quantize_binary(...)``.
+
+.. _sqlite-vec-knn:
+
+KNN search
+^^^^^^^^^^
+
+Defining a table
+~~~~~~~~~~~~~~~~
+
+.. code-block:: python
+
+   from playhouse.sqlite_vec import VecModel, VectorField
+
+   class Chunk(VecModel):
+       embedding = VectorField(384, distance_metric='cosine')
+       user = ForeignKeyField(User, index=False,
+                              constraints=[SQL('PARTITION KEY')])
+       genre = TextField()
+       body = TextField(unindexed=True)
+
+       class Meta:
+           database = db
+
+Each declared column has one of four roles:
+
+* **Vector**: a :class:`VectorField`.
+* **Metadata**: an integer, float, boolean or text field. Metadata columns
+  can filter a KNN query, and can never be ``NULL``.
+* **Partition key**: an integer or text field with
+  ``constraints=[SQL('PARTITION KEY')]``. The index is split by its value,
+  which makes filtering on it fast. A partition key cannot be updated.
+* **Auxiliary**: an integer, float, boolean, text or blob field with
+  ``unindexed=True``. Auxiliary columns are stored and returned, but cannot
+  filter a KNN query.
+
+The primary key is the implicit ``rowid``, or a declared integer or text
+primary key. Every ``VecModel`` also has two hidden columns, ``distance`` and
+``k``, used by :ref:`queries <sqlite-vec-searching>`.
+
+``vec0`` tables cannot have indexes, so a :class:`ForeignKeyField` needs
+``index=False``. Column names must be plain identifiers (letters, digits and
+underscores), because ``vec0`` cannot parse quoted names. Peewee raises
+``ImproperlyConfigured`` when the class is defined if a model declares an
+index, or a column with an unsupported type or name.
+
+Writing
+~~~~~~~
+
+.. code-block:: python
+
+   Chunk.create(embedding=embed(text), user=user, genre='faq', body=text)
+
+On a table with a partition key, an ``UPDATE`` must change a single row,
+selected by primary key, and must leave the partition key alone.
+:meth:`~Model.save` follows both rules, because ``VecModel`` sets
+``Meta.only_save_dirty`` and ``save()`` writes only the changed columns. Bulk
+:meth:`~Model.update` queries fail, even when they change only metadata. Bulk
+deletes work. To move a row to another partition, delete it and insert it
+again.
+
+.. warning::
+
+   sqlite-vec does not undo a failed write inside a transaction. If an insert
+   raises ``OperationalError`` (for example, on a ``NULL`` metadata value) and
+   the error is caught, the partially-written row remains. Some failures also
+   leave the table unreadable. Committing makes the damage permanent.
+
+   In autocommit mode a failed write is undone automatically. Inside a
+   transaction, give each write that may fail its own nested
+   :meth:`~Database.atomic`. On error, it rolls back to a savepoint, which
+   removes the partial row:
+
+   .. code-block:: python
+
+      with db.atomic():
+          for text in texts:
+              try:
+                  with db.atomic():
+                      Chunk.create(embedding=embed(text), ...)
+              except OperationalError:
+                  pass  # Skip the bad row.
+
+.. _sqlite-vec-searching:
+
+Searching
+~~~~~~~~~
+
+A KNN query is a ``MATCH`` on a vector column plus a constraint on ``k``, the
+number of rows to return. :meth:`~VecModel.search` builds one, nearest rows
+first:
+
+.. code-block:: python
+
+   query = (Chunk
+            .search(embed('reset my password'), 10)
+            .where(Chunk.user == user, Chunk.genre == 'faq'))
+
+   for chunk in query:
+       print(chunk.distance, chunk.body)
+
+Filters on metadata and partition-key columns are applied during the search,
+so this query returns the 10 nearest rows that match the filters. ``distance``
+is each row's distance from the query vector. Outside a KNN query it is
+``NULL``.
+
+The same query without :meth:`~VecModel.search`:
+
+.. code-block:: python
+
+   query = (Chunk
+            .select()
+            .where(Chunk.embedding.match(vector),
+                   Chunk.k == 10,
+                   Chunk.user == user,
+                   Chunk.genre == 'faq')
+            .order_by(Chunk.distance))
+
+A KNN query cannot also have a ``LIMIT``, so the query methods that add one
+fail: ``get()``, ``get_or_none()``, ``first()``, ``scalar()``, ``exists()``,
+``limit()`` and ``paginate()``. Iterate, index or slice the query instead:
+
+.. code-block:: python
+
+   nearest = Chunk.search(vector, 1)[0]
+
+.. _sqlite-vec-brute-force:
+
+Brute-force search
+^^^^^^^^^^^^^^^^^^
+
+On an ordinary model, a :class:`VectorField` is a ``BLOB`` column. Order by
+:meth:`~VectorField.distance` to find the nearest rows:
+
+.. code-block:: python
+
+   class Note(Model):
+       content = TextField()
+       embedding = VectorField(384)
+
+   dist = Note.embedding.distance(vector, 'cosine')
+   query = Note.select().order_by(dist).limit(10)
+
+Each query computes the distance to every row, which suits small tables. The
+``vec0`` restrictions and the warning above do not apply.
+
+API
+^^^
+
+.. class:: VectorField(dimensions, element_type='float', distance_metric=None, **kwargs)
+
+   :param int dimensions: number of elements. Must be a multiple of 8 for bit
+       vectors.
+   :param str element_type: ``'float'``, ``'int8'`` or ``'bit'``.
+   :param str distance_metric: ``'l2'`` (the default), ``'l1'`` or
+       ``'cosine'``. In a ``vec0`` table it is the metric for KNN search. On
+       an ordinary table it is only the default for
+       :meth:`~VectorField.distance`. Bit vectors always use Hamming distance
+       and take no metric.
+
+   .. method:: match(vector)
+
+      :return: a ``MATCH`` :class:`Expression` for a KNN query.
+
+   .. method:: distance(vector, metric=None)
+
+      :param vector: a vector, or another vector column.
+      :param str metric: ``'l2'``, ``'l1'``, ``'cosine'`` or ``'hamming'``.
+          Defaults to the field's ``distance_metric``, otherwise
+          ``'hamming'`` for bit vectors and ``'l2'`` for the rest.
+      :return: a call to the matching ``vec_distance_*()`` function.
+
+.. class:: VecModel()
+
+   Model for a ``vec0`` virtual table. Declares the ``rowid`` primary key, the
+   hidden ``distance`` and ``k`` columns, and ``Meta.only_save_dirty = True``.
+   ``vec0`` table options, such as ``chunk_size``, go in ``Meta.options``.
+
+   .. classmethod:: search(vector, k, field=None)
+
+      :param vector: the query vector.
+      :param int k: number of rows to return.
+      :param VectorField field: column to search. May be omitted when the model
+          has exactly one :class:`VectorField`.
+      :return: a :class:`ModelSelect` of the ``k`` nearest rows, nearest
+          first.
 
 
 .. _sqlite-udf:

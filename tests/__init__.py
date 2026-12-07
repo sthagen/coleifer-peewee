@@ -74,6 +74,8 @@ from . import migrations
 MODULES.append(migrations)
 from . import mysql_ext
 MODULES.append(mysql_ext)
+from . import pgvector
+MODULES.append(pgvector)
 from . import pool
 MODULES.append(pool)
 from . import schema_diff
@@ -109,6 +111,8 @@ try:
     MODULES.append(sqlite_changelog)
 except ImportError:
     print('Unable to import sqlite changelog tests, skipping.')
+from . import sqlite_vec
+MODULES.append(sqlite_vec)
 from . import sqliteq
 MODULES.append(sqliteq)
 from . import sqlite_udf

@@ -128,7 +128,6 @@ from peewee import Node
 from peewee import NodeList
 from peewee import OP
 from peewee import ValueLiterals
-from peewee import callable_
 from peewee import sqlite3
 from peewee import _truncate_constraint_name
 try:
@@ -232,7 +231,7 @@ class SchemaMigrator(object):
     @operation
     def apply_default(self, table, column_name, field):
         default = field.default
-        if callable_(default):
+        if callable(default):
             default = default()
 
         return (self.make_context()
@@ -440,12 +439,15 @@ class SchemaMigrator(object):
     def add_column_default(self, table, column, default):
         if default is None:
             raise ValueError('`default` must be not None/NULL.')
-        if callable_(default):
+        if callable(default):
             default = default()
         # Try to handle SQL functions and string literals, otherwise pass as a
         # bound value.
         if isinstance(default, str) and default.endswith((')', "'")):
             default = SQL(default)
+        elif self.database.index_value_literals:
+            # psycopg3 binds server-side, which DDL does not accept.
+            default = ValueLiterals(default)
 
         return (self
                 ._alter_table(self.make_context(), table)
@@ -807,6 +809,11 @@ class SqliteMigrator(SchemaMigrator):
         # Get the indexes and SQL to re-create indexes.
         indexes = self.database.get_indexes(table)
 
+        # Triggers are dropped along with the table.
+        triggers = self.database.execute_sql(
+            'select sql from sqlite_master where type=? and LOWER(tbl_name)=?',
+            ['trigger', table.lower()]).fetchall()
+
         # Make sure the create_table does not contain any newlines or tabs,
         # allowing the regex to work correctly.
         create_table = re.sub(r'\s+', ' ', create_table)
@@ -906,6 +913,7 @@ class SqliteMigrator(SchemaMigrator):
                 if sql is not None:
                     queries.append(SQL(sql))
 
+        queries.extend(SQL(sql) for sql, in triggers)
         return queries
 
     def _fix_index(self, sql, column_to_update, new_column):
@@ -953,12 +961,9 @@ class SqliteMigrator(SchemaMigrator):
     @operation
     def rename_column(self, table, old_name, new_name, legacy=False):
         if self.sqlite_version >= (3, 25, 0) and not legacy:
-            return (self
-                    ._alter_table(self.make_context(), table)
-                    .literal(' RENAME COLUMN ')
-                    .sql(Entity(old_name))
-                    .literal(' TO ')
-                    .sql(Entity(new_name)))
+            return super(SqliteMigrator, self).rename_column(
+                table, old_name, new_name)
+
         def _rename(column_name, column_def):
             # Only replace the leading column name identifier to avoid
             # corrupting type names, defaults, or constraints that happen
@@ -992,7 +997,7 @@ class SqliteMigrator(SchemaMigrator):
     def add_column_default(self, table, column, default):
         if default is None:
             raise ValueError('`default` must be not None/NULL.')
-        if callable_(default):
+        if callable(default):
             default = default()
         if (isinstance(default, str) and not default.endswith((')', "'"))
             and not default.isdigit()):
